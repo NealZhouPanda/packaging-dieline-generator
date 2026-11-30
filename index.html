@@ -212,12 +212,20 @@
               </div>
               <div class="texture-layout">
                 <div class="texture-canvas-wrap">
+                  <div class="texture-view-tools" role="group" aria-label="贴图视图控制">
+                    <button id="textureZoomOut" type="button" class="tool-button" aria-label="缩小视图">−</button>
+                    <output id="textureZoomValue" aria-label="视图缩放比例">100%</output>
+                    <button id="textureZoomIn" type="button" class="tool-button" aria-label="放大视图">＋</button>
+                    <button id="textureViewFit" type="button" class="tool-button">适合窗口</button>
+                    <button id="textureViewPan" type="button" class="tool-button" aria-pressed="false">平移视图</button>
+                  </div>
                   <canvas id="textureCanvas" aria-label="盒形贴图画布，可拖动当前贴图对准刀模"></canvas>
                 </div>
                 <aside class="texture-layers" aria-label="贴图图层">
                   <strong>图层列表</strong>
                   <div id="textureLayers"></div>
                   <p>点击图层后可在画布中拖动定位；方向键微调 1 mm，Shift + 方向键移动 5 mm。</p>
+                  <p>滚轮缩放视图；平移视图可用按钮、鼠标中键或 Shift + 拖动。视图缩放不改变贴图实际尺寸。</p>
                 </aside>
               </div>
             </section>

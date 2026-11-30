@@ -113,6 +113,13 @@ const textureEditor = new TextureEditor({
   fileInput: document.querySelector("#textureFileInput"),
   layerList: document.querySelector("#textureLayers"),
   status: document.querySelector("#textureStatus"),
+  viewControls: {
+    zoomIn: document.querySelector("#textureZoomIn"),
+    zoomOut: document.querySelector("#textureZoomOut"),
+    fit: document.querySelector("#textureViewFit"),
+    pan: document.querySelector("#textureViewPan"),
+    value: document.querySelector("#textureZoomValue"),
+  },
   onChange: (canvas) => threePreview?.setTextureCanvas(canvas),
 });
 
@@ -306,6 +313,19 @@ function update() {
 }
 
 for (const input of Object.values(inputs)) input.addEventListener("input", update);
+
+const dimensionInputs = [inputs.length, inputs.width, inputs.depth];
+for (const [index, input] of dimensionInputs.entries()) {
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing || event.repeat ||
+        event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    const nextInput = dimensionInputs[index + 1];
+    if (!nextInput) return;
+    event.preventDefault();
+    nextInput.focus();
+    nextInput.select();
+  });
+}
 
 const faceButtons = [...document.querySelectorAll(".face-option")];
 let currentFace = detectFace({

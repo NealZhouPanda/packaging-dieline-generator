@@ -13,6 +13,23 @@ export const OFFICIAL_ARTWORK_MAX_SIZE = 4096;
 export const OFFICIAL_ARTWORK_FALLBACK_SIZE = 2290;
 const EDITOR_PREVIEW_MAX_SIZE = 2048;
 
+// The editor camera is independent of artwork placement in millimetres.
+export function zoomViewAt(view, factor, x = 0.5, y = 0.5) {
+  const zoom = Math.min(8, Math.max(0.25, view.zoom * factor));
+  const ratio = zoom / view.zoom;
+  return { zoom, panX: (x - 0.5) * (1 - ratio) + view.panX * ratio,
+    panY: (y - 0.5) * (1 - ratio) + view.panY * ratio };
+}
+
+export function editorViewTransformFor(bounds, width, height, view = { zoom: 1, panX: 0, panY: 0 }) {
+  const base = canvasTransformFor(bounds, width, height);
+  const scale = base.scale * view.zoom;
+  const offsetX = width / 2 + (base.offsetX - width / 2) * view.zoom + view.panX * width;
+  const offsetY = height / 2 + (base.offsetY - height / 2) * view.zoom + view.panY * height;
+  return { scale, point: (x, y) => [offsetX + (x - bounds.minX) * scale, offsetY + (y - bounds.minY) * scale],
+    unpoint: (x, y) => [bounds.minX + (x - offsetX) / scale, bounds.minY + (y - offsetY) / scale] };
+}
+
 export function artworkCanvasSizeFor(bounds, maxSize = OFFICIAL_ARTWORK_MAX_SIZE) {
   if (!bounds) return { width: INITIAL_CANVAS_WIDTH, height: INITIAL_CANVAS_HEIGHT };
   const netWidth = Math.max(1, bounds.maxX - bounds.minX);
@@ -150,7 +167,7 @@ function drawGeometryLine(context, element, transform) {
 }
 
 export class TextureEditor {
-  constructor({ canvas, fileInput, layerList, status, onChange }) {
+  constructor({ canvas, fileInput, layerList, status, onChange, viewControls }) {
     this.canvas = canvas;
     this.fileInput = fileInput;
     this.layerList = layerList;
@@ -162,6 +179,9 @@ export class TextureEditor {
     this.nextLayerId = 1;
     this.activeLayerId = null;
     this.dragState = null;
+    this.view = { zoom: 1, panX: 0, panY: 0 };
+    this.panMode = false;
+    this.viewControls = viewControls;
     this.artworkMaxSize = detectArtworkMaxSize();
     this.artworkCanvas = document.createElement("canvas");
     this.canvas.width = INITIAL_CANVAS_WIDTH;
@@ -175,7 +195,39 @@ export class TextureEditor {
     canvas.addEventListener("pointercancel", (event) => this.endDrag(event));
     canvas.addEventListener("lostpointercapture", (event) => this.endDrag(event));
     canvas.addEventListener("keydown", (event) => this.moveActiveLayerByKeyboard(event));
+    canvas.addEventListener("wheel", (event) => {
+      if (!this.bounds || this.dragState) return;
+      event.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      this.zoomView(Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) * 0.003),
+        (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+    }, { passive: false });
+    viewControls?.zoomIn.addEventListener("click", () => this.zoomView(1.25));
+    viewControls?.zoomOut.addEventListener("click", () => this.zoomView(0.8));
+    viewControls?.fit.addEventListener("click", () => this.resetView());
+    viewControls?.pan.addEventListener("click", () => {
+      this.panMode = !this.panMode;
+      viewControls.pan.setAttribute("aria-pressed", String(this.panMode));
+      canvas.classList.toggle("is-panning", this.panMode);
+    });
+    this.resizeObserver = new ResizeObserver(() => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width && rect.height) this.render({ syncArtwork: false });
+    });
+    this.resizeObserver.observe(canvas.parentElement);
     this.render();
+  }
+
+  zoomView(factor, x = 0.5, y = 0.5) {
+    if (!this.bounds || this.dragState) return;
+    this.view = zoomViewAt(this.view, factor, x, y);
+    this.render({ syncArtwork: false });
+  }
+
+  resetView() {
+    if (this.dragState) return;
+    this.view = { zoom: 1, panX: 0, panY: 0 };
+    this.render({ syncArtwork: false });
   }
 
   setGeometry(geometry) {
@@ -282,7 +334,7 @@ export class TextureEditor {
   }
 
   canvasTransform() {
-    return canvasTransformFor(this.bounds, this.canvas.width, this.canvas.height).point;
+    return editorViewTransformFor(this.bounds, this.canvas.width, this.canvas.height, this.view).point;
   }
 
   pointerNetPoint(event) {
@@ -290,11 +342,20 @@ export class TextureEditor {
     if (!rect.width || !rect.height) return [0, 0];
     const canvasX = (event.clientX - rect.left) * this.canvas.width / rect.width;
     const canvasY = (event.clientY - rect.top) * this.canvas.height / rect.height;
-    return canvasTransformFor(this.bounds, this.canvas.width, this.canvas.height).unpoint(canvasX, canvasY);
+    return editorViewTransformFor(this.bounds, this.canvas.width, this.canvas.height, this.view).unpoint(canvasX, canvasY);
   }
 
   startDrag(event) {
-    if (!this.bounds || event.button !== 0) return;
+    if (!this.bounds || (event.button !== 0 && event.button !== 1)) return;
+    if (this.panMode || event.button === 1 || event.shiftKey) {
+      this.dragState = { pointerId: event.pointerId, pan: true,
+        clientX: event.clientX, clientY: event.clientY, ...this.view };
+      this.canvas.setPointerCapture?.(event.pointerId);
+      this.canvas.classList.add("is-dragging");
+      this.canvas.focus({ preventScroll: true });
+      event.preventDefault();
+      return;
+    }
     const [x, y] = this.pointerNetPoint(event);
     const layer = layerAtPoint(this.layers, x, y);
     if (!layer) return;
@@ -316,6 +377,14 @@ export class TextureEditor {
 
   moveDrag(event) {
     if (!this.dragState || this.dragState.pointerId !== event.pointerId) return;
+    if (this.dragState.pan) {
+      const rect = this.canvas.getBoundingClientRect();
+      this.view.panX = this.dragState.panX + (event.clientX - this.dragState.clientX) / rect.width;
+      this.view.panY = this.dragState.panY + (event.clientY - this.dragState.clientY) / rect.height;
+      this.render({ syncArtwork: false });
+      event.preventDefault();
+      return;
+    }
     const layer = this.layers.find(({ id }) => id === this.dragState.layerId);
     if (!layer) return;
     const [x, y] = this.pointerNetPoint(event);
@@ -329,11 +398,13 @@ export class TextureEditor {
 
   endDrag(event) {
     if (!this.dragState || this.dragState.pointerId !== event.pointerId) return;
+    const wasPan = this.dragState.pan;
     this.dragState = null;
     this.canvas.classList.remove("is-dragging");
     if (this.canvas.hasPointerCapture?.(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
-    this.setStatus("贴图位置已更新，并同步到 3D 预览。");
-    this.render();
+    if (!wasPan) this.setStatus("贴图位置已更新，并同步到 3D 预览。");
+    if (wasPan) this.render({ syncArtwork: false });
+    else this.render();
     event.preventDefault();
   }
 
@@ -356,12 +427,16 @@ export class TextureEditor {
   }
 
   prepareCanvas() {
-    const size = artworkCanvasSizeFor(this.bounds, EDITOR_PREVIEW_MAX_SIZE);
+    const rect = this.canvas.getBoundingClientRect();
+    const ratio = Math.min(2, globalThis.devicePixelRatio || 1);
+    const size = rect.width && rect.height
+      ? { width: Math.max(1, Math.round(rect.width * ratio)), height: Math.max(1, Math.round(rect.height * ratio)) }
+      : artworkCanvasSizeFor(this.bounds, EDITOR_PREVIEW_MAX_SIZE);
     this.canvas.width = size.width;
     this.canvas.height = size.height;
   }
 
-  drawArtwork(context, { includePaper = false, padding = 36 } = {}) {
+  drawArtwork(context, { includePaper = false, padding = 36, viewTransform } = {}) {
     const targetCanvas = context.canvas;
     context.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
     if (includePaper) {
@@ -370,7 +445,7 @@ export class TextureEditor {
     }
     if (!this.bounds) return;
 
-    const transform = canvasTransformFor(
+    const transform = viewTransform || canvasTransformFor(
       this.bounds,
       targetCanvas.width,
       targetCanvas.height,
@@ -424,7 +499,8 @@ export class TextureEditor {
     this.prepareCanvas();
     const context = this.canvas.getContext("2d");
     context.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    this.drawArtwork(context);
+    this.drawArtwork(context, { viewTransform: this.bounds ? this.canvasTransform() : undefined });
+    if (this.viewControls) this.viewControls.value.textContent = `${Math.round(this.view.zoom * 100)}%`;
     if (this.geometry && this.bounds) {
       const transform = this.canvasTransform();
       for (const element of this.geometry.elements) drawGeometryLine(context, element, transform);
